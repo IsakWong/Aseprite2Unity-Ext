@@ -6,5 +6,7 @@ namespace Aseprite2Unity.Editor
     public enum HeaderFlags : uint
     {
         HasLayerOpacity = 1,
+        HasGroupOpacity = 2,
+        LayersHaveUuid = 4,
     }
 }

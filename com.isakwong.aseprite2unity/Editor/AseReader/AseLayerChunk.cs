@@ -30,7 +30,9 @@
             BlendMode = (BlendMode)reader.ReadWORD();
             Opacity = reader.ReadBYTE();
 
-            if ((frame.AseFile.Header.Flags & HeaderFlags.HasLayerOpacity) == 0)
+            // Aseprite file spec NOTE.6: ordinary groups can store zero in an unused opacity byte.
+            var opacityFlag = LayerType == LayerType.Group ? HeaderFlags.HasGroupOpacity : HeaderFlags.HasLayerOpacity;
+            if ((frame.AseFile.Header.Flags & opacityFlag) == 0)
             {
                 // Assume full opacity
                 Opacity = 255;
@@ -50,7 +52,8 @@
                 TilesetIndex = -1;
             }
 
-            if (IsLockMovement)
+            // UUID storage is a file-wide flag. LockMovement only locks the layer in the editor.
+            if ((frame.AseFile.Header.Flags & HeaderFlags.LayersHaveUuid) != 0)
             {
                 UUID = reader.ReadBYTEs(16);
             }

@@ -203,10 +203,20 @@ namespace Aseprite2Unity.Editor
 #if UNITY_2020_3_OR_NEWER
             m_Context = ctx;
 
-            using (var reader = new AseReader(m_Context.assetPath))
+            try
             {
+                using var reader = new AseReader(m_Context.assetPath);
                 m_AseFile = new AseFile(reader);
                 m_AseFile.VisitContents(this);
+            }
+            catch
+            {
+                m_FrameCanvas?.Dispose();
+                m_FrameCanvas = null;
+                foreach (var canvas in m_FrameCanvases) canvas?.Dispose();
+                m_FrameCanvases.Clear();
+                CleanupImportData();
+                throw;
             }
 
             // Processor 在 EndFileVisit 之后执行，此时所有数据（Sprites/AnimClips/TagSprites）均已就绪
@@ -399,8 +409,8 @@ namespace Aseprite2Unity.Editor
                 m_Context.AddObjectToAsset(textureId, texture2d);
 
                 var pivot = m_Pivot ?? new Vector2(0.5f, 0.5f);
-                var sprite = Sprite.Create(texture2d, new Rect(0, 0, CanvasWidth, CanvasHeight), pivot,
-                    EffectivePixelsPerUnit);
+                var sprite = CreateFrameSprite(m_Context, texture2d, new Rect(0, 0, CanvasWidth, CanvasHeight),
+                    pivot, EffectivePixelsPerUnit, m_Frames.Count - 1);
                 m_Sprites.Add(sprite);
 
                 var spriteId = $"Sprites._{m_Sprites.Count - 1}";
@@ -544,7 +554,7 @@ namespace Aseprite2Unity.Editor
 
                 // Create sprite for this frame with flipped coordinates
                 Rect spriteRect = new Rect(xOffset, yOffset, CanvasWidth, CanvasHeight);
-                var sprite = Sprite.Create(atlasTexture, spriteRect, pivot, ppu);
+                var sprite = CreateFrameSprite(m_Context, atlasTexture, spriteRect, pivot, ppu, frameIndex);
 
                 var spriteId = $"Sprites._{frameIndex}";
                 var spriteName = $"{assetName}.{spriteId}";
@@ -555,21 +565,31 @@ namespace Aseprite2Unity.Editor
             }
         }
 
+        // A derived importer can attach secondary textures using exactly the same packing and pivot.
+        protected virtual Sprite CreateFrameSprite(AssetImportContext context, Texture2D texture, Rect rect,
+            Vector2 pivot, float ppu, int frameIndex) => Sprite.Create(texture, rect, pivot, ppu);
+
+        // Return false to skip a cel, or supply a canvas-sized, top-down buffer instead of the main canvas.
+        protected virtual bool SelectCelTarget(AseCelChunk cel, AseLayerChunk layer,
+            out Color32[] target, out byte opacity)
+        {
+            target = null;
+            opacity = layer.Opacity;
+            return layer.IsVisible;
+        }
+
         public void VisitCelChunk(AseCelChunk cel)
         {
             var layer = m_LayerChunks[cel.LayerIndex];
-            if (!layer.IsVisible)
-            {
-                // Ignore cels from invisible layers
+            if (!SelectCelTarget(cel, layer, out var target, out byte opacity))
                 return;
-            }
 
-            if (cel.LinkedCel != null)
-            {
+            // A link shares image bytes, but retains the current frame's transform and opacity.
+            var placement = cel;
+            while (cel.LinkedCel != null)
                 cel = cel.LinkedCel;
-            }
 
-            if (cel.CelType == CelType.CompressedImage)
+            if (cel.CelType == CelType.CompressedImage || cel.CelType == CelType.Raw)
             {
                 // Get the pixels from this cel and blend them into the canvas for this frame
                 unsafe
@@ -586,11 +606,11 @@ namespace Aseprite2Unity.Editor
                         for (int y = 0; y < cel.Height; y++)
                         {
                             Color32 celPixel = AseGraphics.GetPixel(x, y, m_GetPixelArgs);
-                            celPixel.a = AseGraphics.CalculateOpacity(celPixel.a, layer.Opacity, cel.Opacity);
+                            celPixel.a = AseGraphics.CalculateOpacity(celPixel.a, opacity, placement.Opacity);
                             if (celPixel.a > 0)
                             {
-                                int cx = cel.PositionX + x;
-                                int cy = cel.PositionY + y;
+                                int cx = placement.PositionX + x;
+                                int cy = placement.PositionY + y;
 
                                 // 边界检查：确保cx和cy在canvas范围内
                                 if (cx >= 0 && cx < canvas.Width && cy >= 0 && cy < canvas.Height)
@@ -600,10 +620,13 @@ namespace Aseprite2Unity.Editor
                                     // 双重保险：检查计算出的索引是否有效
                                     if (index >= 0 && index < canvasPixelCount)
                                     {
-                                        Color32 basePixel = canvasPixels[index];
+                                        Color32 basePixel = target == null ? canvasPixels[index] : target[index];
                                         Color32 blendedPixel =
                                             AseGraphics.BlendColors(layer.BlendMode, basePixel, celPixel);
-                                        canvasPixels[index] = blendedPixel;
+                                        if (target == null)
+                                            canvasPixels[index] = blendedPixel;
+                                        else
+                                            target[index] = blendedPixel;
                                     }
                                 }
                             }
@@ -642,9 +665,9 @@ namespace Aseprite2Unity.Editor
                                 int tymax = tymin + tileset.TileHeight;
 
                                 // What are the start and end coordinates for the canvas we are copying tile pixels to?
-                                int cxmin = cel.PositionX + (tile_i * tileset.TileWidth);
+                                int cxmin = placement.PositionX + (tile_i * tileset.TileWidth);
                                 int cxmax = Math.Min(canvas.Width, cxmin + tileset.TileWidth);
-                                int cymin = cel.PositionY + (tile_j * tileset.TileHeight);
+                                int cymin = placement.PositionY + (tile_j * tileset.TileHeight);
                                 int cymax = Math.Min(canvas.Height, cymin + tileset.TileHeight);
 
                                 for (int tx = txmin, cx = cxmin; tx < txmax && cx < cxmax; tx++, cx++)
@@ -655,8 +678,8 @@ namespace Aseprite2Unity.Editor
                                         if (cx >= 0 && cx < canvas.Width && cy >= 0 && cy < canvas.Height)
                                         {
                                             Color32 tilePixel = AseGraphics.GetPixel(tx, ty, m_GetPixelArgs);
-                                            tilePixel.a = AseGraphics.CalculateOpacity(tilePixel.a, layer.Opacity,
-                                                cel.Opacity);
+                                            tilePixel.a = AseGraphics.CalculateOpacity(tilePixel.a, opacity,
+                                                placement.Opacity);
                                             if (tilePixel.a > 0)
                                             {
                                                 int canvasPixelIndex = cx + (cy * canvas.Width);
@@ -664,10 +687,13 @@ namespace Aseprite2Unity.Editor
                                                 // 双重保险：检查计算出的索引是否有效
                                                 if (canvasPixelIndex >= 0 && canvasPixelIndex < canvasPixelCount)
                                                 {
-                                                    Color32 basePixel = canvasPixels[canvasPixelIndex];
+                                                    Color32 basePixel = target == null ? canvasPixels[canvasPixelIndex] : target[canvasPixelIndex];
                                                     Color32 blendedPixel = AseGraphics.BlendColors(layer.BlendMode,
                                                         basePixel, tilePixel);
-                                                    canvasPixels[canvasPixelIndex] = blendedPixel;
+                                                    if (target == null)
+                                                        canvasPixels[canvasPixelIndex] = blendedPixel;
+                                                    else
+                                                        target[canvasPixelIndex] = blendedPixel;
                                                 }
                                             }
                                         }
