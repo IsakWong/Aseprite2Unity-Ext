@@ -14,20 +14,11 @@ namespace Aseprite2Unity.Editor
     [CreateAssetMenu(fileName = "AsepriteImportConfig", menuName = "Aseprite2Unity/Import Config")]
     public class AsepriteImportConfig : ScriptableObject
     {
-        // ---- 渲染 ----
-
-        [Header("渲染")]
-        [Tooltip("默认材质（用于 SpriteRenderer）")]
-        public Material DefaultMaterial;
-
         // ---- 导入默认值 ----
 
         [Header("导入默认值")]
         [Tooltip("默认每单位像素数")]
         public float DefaultPixelsPerUnit = 16f;
-
-        [Tooltip("默认动画帧率")]
-        public float DefaultFrameRate = 60f;
 
         // ---- Atlas ----
 
@@ -37,19 +28,13 @@ namespace Aseprite2Unity.Editor
 
         [Tooltip("图集中帧之间的默认间距（像素）")]
         [Min(0)]
-        public int DefaultAtlasPadding = 0;
+        public int DefaultAtlasPadding = 2;
 
-        // ---- 动画 ----
+        // ---- Unity 原生动画（可选兼容） ----
 
-        [Header("动画")]
-        [Tooltip("默认是否创建 AnimationClip")]
-        public bool DefaultCreateAnimations = true;
-
-        // ---- Prefab 生成 ----
-
-        [Header("Prefab 生成")]
-        [Tooltip("已废弃：导入器将始终创建 _main 根 GameObject。保留该字段仅为兼容旧序列化数据。")]
-        public bool GenerateDefaultPrefab = true;
+        [Header("Unity 原生动画")]
+        [Tooltip("是否生成 Unity 原生 AnimationClip 与 AnimatorController（使用自定义动画系统的项目建议关闭）")]
+        public bool DefaultCreateAnimations = false;
 
         // ================================================================
         //  单例查找

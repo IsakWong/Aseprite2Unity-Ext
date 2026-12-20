@@ -23,31 +23,13 @@ namespace Aseprite2Unity.Editor
     [ScriptedImporter(1, null, new[] { "ase", "aseprite" })]
     public class AsepriteImporter : ScriptedImporter, IAseVisitor
     {
-        // Editor fields — 逐资源覆盖值
+        // Editor fields — 逐资源覆盖值（仅保留通用美术源参数）
         [Header("Override Settings")] public bool m_OverridePixelsPerUnit;
         public float m_PixelsPerUnit = 16.0f;
-
-        public bool m_OverrideFrameRate;
-        public float m_FrameRate = 60.0f;
-
-        public string m_SortingLayerName;
-        public int m_SortingOrder;
-
-        public AnimatorCullingMode m_AnimatorCullingMode = AnimatorCullingMode.AlwaysAnimate;
-        public AnimatorController m_AnimatorController;
 
         // Atlas settings
         [Header("Atlas Settings")] public bool m_OverrideCreateAtlas;
         public bool m_CreateAtlas = true;
-
-        public bool m_OverrideAtlasPadding;
-        public int m_AtlasPadding = 0;
-
-        [Header("Material Settings")] public bool m_OverrideMaterial;
-        public Material m_DefaultMaterial;
-
-        [Header("Animation Settings")] public bool m_OverrideCreateAnimations;
-        public bool m_CreateAnimations = true;
 
         // ================================================================
         //  解析有效值：Override → 全局配置 → 字段默认值
@@ -64,17 +46,6 @@ namespace Aseprite2Unity.Editor
             }
         }
 
-        /// <summary>有效的帧率（考虑全局配置）</summary>
-        public float EffectiveFrameRate
-        {
-            get
-            {
-                if (m_OverrideFrameRate) return m_FrameRate;
-                var cfg = AsepriteImportConfig.Find();
-                return cfg != null ? cfg.DefaultFrameRate : m_FrameRate;
-            }
-        }
-
         /// <summary>有效的 CreateAtlas（考虑全局配置）</summary>
         public bool EffectiveCreateAtlas
         {
@@ -86,36 +57,23 @@ namespace Aseprite2Unity.Editor
             }
         }
 
-        /// <summary>有效的 AtlasPadding（考虑全局配置）</summary>
+        /// <summary>有效的 AtlasPadding（统一读取全局配置）</summary>
         public int EffectiveAtlasPadding
         {
             get
             {
-                if (m_OverrideAtlasPadding) return m_AtlasPadding;
                 var cfg = AsepriteImportConfig.Find();
-                return cfg != null ? cfg.DefaultAtlasPadding : m_AtlasPadding;
+                return cfg != null ? cfg.DefaultAtlasPadding : 2;
             }
         }
 
-        /// <summary>有效的材质（考虑全局配置）</summary>
-        public Material EffectiveMaterial
-        {
-            get
-            {
-                if (m_OverrideMaterial) return m_DefaultMaterial;
-                var cfg = AsepriteImportConfig.Find();
-                return cfg != null ? cfg.DefaultMaterial : m_DefaultMaterial;
-            }
-        }
-
-        /// <summary>有效的 CreateAnimations（考虑全局配置）</summary>
+        /// <summary>是否生成 Unity 原生 AnimationClip 与 AnimatorController（统一读取全局配置）</summary>
         public bool EffectiveCreateAnimations
         {
             get
             {
-                if (m_OverrideCreateAnimations) return m_CreateAnimations;
                 var cfg = AsepriteImportConfig.Find();
-                return cfg != null ? cfg.DefaultCreateAnimations : m_CreateAnimations;
+                return cfg != null && cfg.DefaultCreateAnimations;
             }
         }
 
@@ -242,20 +200,23 @@ namespace Aseprite2Unity.Editor
         }
 
 
+        /// <summary>主 GameObject 注册到 AssetImportContext 时的 identifier（决定 LocalFileID）。</summary>
+        protected virtual string GetMainObjectIdentifier(AssetImportContext ctx) => "_main";
+
         public virtual void BeginFileVisit(AseFile file)
         {
             m_GetPixelArgs.ColorDepth = ColorDepth;
             m_Pivot = null;
             m_FrameCanvases.Clear();
+            m_GameObjectCreatedByProcessor = false;
 
-            // 始终在导入开始注册 _main 根节点，保证主资源 LocalIdentifier 稳定；
-            // Processor（如环境）只在此基础上 AddComponent / 挂子物体，不再 late AddObjectToAsset 顶替主物体。
-            // （AsepriteImportConfig.GenerateDefaultPrefab 保留字段兼容旧资源，此处不再读取。）
+            // 始终在导入开始注册主根节点，保证主资源 LocalIdentifier 稳定；
+            // Processor 只在此基础上 AddComponent / 挂子物体，不再 late AddObjectToAsset 顶替主物体。
             var icon = AssetDatabaseEx.LoadFirstAssetByFilter<Texture2D>("aseprite2unity-icon-0x1badd00d");
 
             m_GameObject = CreateImportedGameObject();
 
-            m_Context.AddObjectToAsset("_main", m_GameObject, icon);
+            m_Context.AddObjectToAsset(GetMainObjectIdentifier(m_Context), m_GameObject, icon);
             m_Context.SetMainObject(m_GameObject);
         }
 
@@ -300,8 +261,6 @@ namespace Aseprite2Unity.Editor
                 if (renderer == null)
                 {
                     renderer = m_GameObject.AddComponent<SpriteRenderer>();
-                    renderer.sortingLayerName = m_SortingLayerName;
-                    renderer.sortingOrder = m_SortingOrder;
                 }
 
                 if (m_Sprites.Count > 0)
@@ -309,16 +268,15 @@ namespace Aseprite2Unity.Editor
                     renderer.sprite = m_Sprites[0];
                 }
 
-                // Add an animator if needed
-                var animator = m_GameObject.GetComponent<Animator>();
-                if (animator == null)
+                // 仅在显式开启 Unity 原生动画生成且存在 AnimationClip 时才挂 Animator / AnimatorController
+                if (EffectiveCreateAnimations && m_AnimationClips.Count > 0)
                 {
-                    animator = m_GameObject.AddComponent<Animator>();
-                    animator.cullingMode = m_AnimatorCullingMode;
-
-                    // Make a default animator controller if needed
-                    if (m_AnimatorController == null)
+                    var animator = m_GameObject.GetComponent<Animator>();
+                    if (animator == null)
                     {
+                        animator = m_GameObject.AddComponent<Animator>();
+                        animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+
                         var controller = new AnimatorController();
                         controller.name = Path.GetFileNameWithoutExtension(assetPath);
                         controller.AddLayer("Base Layer");
@@ -342,10 +300,6 @@ namespace Aseprite2Unity.Editor
                         }
 
                         AnimatorController.SetAnimatorController(animator, controller);
-                    }
-                    else
-                    {
-                        AnimatorController.SetAnimatorController(animator, m_AnimatorController);
                     }
                 }
             }
@@ -467,24 +421,17 @@ namespace Aseprite2Unity.Editor
             atlasWidth = gridColumns * CanvasWidth + (gridColumns - 1) * padding;
             atlasHeight = gridRows * CanvasHeight + (gridRows - 1) * padding;
 
-            // Create atlas texture
+            // Create atlas texture（纯内存写入并直接按 Unity 左下角坐标系翻转 Y，避免逐像素 SetPixel 与 RenderTexture 泄漏）
             Texture2D atlasTexture = new Texture2D(atlasWidth, atlasHeight, TextureFormat.RGBA32, false);
             atlasTexture.filterMode = FilterMode.Point;
             atlasTexture.wrapMode = TextureWrapMode.Clamp;
 
-            // Fill with transparent pixels
-            Color32[] clearPixels = new Color32[atlasWidth * atlasHeight];
-            for (int i = 0; i < clearPixels.Length; i++)
-            {
-                clearPixels[i] = Color.clear;
-            }
-
-            atlasTexture.SetPixels32(clearPixels);
+            Color32[] atlasPixels = new Color32[atlasWidth * atlasHeight];
 
             var assetName = Path.GetFileNameWithoutExtension(assetPath);
             var pivot = m_Pivot ?? new Vector2(0.5f, 0.5f);
 
-            // Copy each frame into the atlas (网格排列：行优先，从左到右、从上到下)
+            // Copy each frame into the atlas (网格排列：行优先，从左到右、从上到下，写入时翻转 Y 匹配 Unity 左下角原点)
             for (int frameIndex = 0; frameIndex < frameCount; frameIndex++)
             {
                 var canvas = m_FrameCanvases[frameIndex];
@@ -494,7 +441,6 @@ namespace Aseprite2Unity.Editor
                 int xOffset = col * (CanvasWidth + padding);
                 int yOffset = row * (CanvasHeight + padding);
 
-                // Copy pixels from canvas to atlas
                 unsafe
                 {
                     var canvasPixels = (Color32*)canvas.Pixels.GetUnsafePtr();
@@ -502,19 +448,20 @@ namespace Aseprite2Unity.Editor
 
                     for (int y = 0; y < CanvasHeight; y++)
                     {
+                        int flippedY = atlasHeight - 1 - (yOffset + y);
+                        if (flippedY < 0 || flippedY >= atlasHeight) continue;
+                        int dstRow = flippedY * atlasWidth + xOffset;
+                        int srcRow = y * CanvasWidth;
+
                         for (int x = 0; x < CanvasWidth; x++)
                         {
-                            int canvasIndex = y * CanvasWidth + x;
-
-                            // 边界检查：确保不越界访问canvas数组
+                            int canvasIndex = srcRow + x;
                             if (canvasIndex >= 0 && canvasIndex < canvasPixelCount)
                             {
                                 int atlasX = xOffset + x;
-                                int atlasY = yOffset + y;
-
-                                if (atlasX >= 0 && atlasX < atlasWidth && atlasY >= 0 && atlasY < atlasHeight)
+                                if (atlasX >= 0 && atlasX < atlasWidth)
                                 {
-                                    atlasTexture.SetPixel(atlasX, atlasY, canvasPixels[canvasIndex]);
+                                    atlasPixels[dstRow + x] = canvasPixels[canvasIndex];
                                 }
                             }
                         }
@@ -522,22 +469,8 @@ namespace Aseprite2Unity.Editor
                 }
             }
 
-            // Apply pixel data
+            atlasTexture.SetPixels32(atlasPixels);
             atlasTexture.Apply();
-
-            // Flip the atlas texture to match Unity's coordinate system (bottom-left origin)
-            // This is the same as what AseCanvas.ToTexture2D() does
-            var renderTexture = new RenderTexture(atlasWidth, atlasHeight, 0, RenderTextureFormat.ARGB32, 0);
-            renderTexture.wrapMode = TextureWrapMode.Clamp;
-            renderTexture.filterMode = FilterMode.Point;
-            RenderTexture oldRenderTexture = RenderTexture.active;
-            RenderTexture.active = renderTexture;
-            {
-                Graphics.Blit(atlasTexture, renderTexture, new Vector2(1, -1), new Vector2(0, 1));
-                atlasTexture.ReadPixels(new Rect(0, 0, atlasWidth, atlasHeight), 0, 0);
-                atlasTexture.Apply();
-            }
-            RenderTexture.active = oldRenderTexture;
 
             var atlasName = $"{assetName}_Atlas";
             atlasTexture.name = atlasName;
@@ -766,49 +699,39 @@ namespace Aseprite2Unity.Editor
 
         private void BuildAnimations()
         {
-            // Frame indices to be used in animations
-            var frameIndices = Enumerable.Range(0, m_Frames.Count).ToList();
+            if (m_AseFrameTagsChunk == null) return;
 
-            // If we have any frame tags then make animations out of them
-            if (m_AseFrameTagsChunk != null)
+            bool createUnityClips = EffectiveCreateAnimations;
+            foreach (var entry in m_AseFrameTagsChunk.Entries)
             {
-                foreach (var entry in m_AseFrameTagsChunk.Entries)
+                var animIndices = Enumerable.Range(entry.FromFrame, entry.ToFrame - entry.FromFrame + 1).ToList();
+
+                // 始终同步填充 TagSprites 字典，供业务层 Processor 直接读取
+                var tagSpriteList = new List<Sprite>(animIndices.Count);
+                foreach (var idx in animIndices)
                 {
-                    var animIndices = Enumerable.Range(entry.FromFrame, entry.ToFrame - entry.FromFrame + 1).ToList();
+                    if (idx >= 0 && idx < m_Sprites.Count)
+                        tagSpriteList.Add(m_Sprites[idx]);
+                }
+
+                m_TagSprites[entry.Name] = tagSpriteList;
+
+                if (createUnityClips)
+                {
                     MakeAnimationClip(entry.Name, !entry.IsOneShot, animIndices);
-
-                    // 同步填充 TagSprites 字典
-                    var tagSpriteList = new List<Sprite>(animIndices.Count);
-                    foreach (var idx in animIndices)
-                    {
-                        if (idx >= 0 && idx < m_Sprites.Count)
-                            tagSpriteList.Add(m_Sprites[idx]);
-                    }
-
-                    m_TagSprites[entry.Name] = tagSpriteList;
-
-                    // Remove the indices from the pool of animation frames
-                    frameIndices.RemoveAll(i => i >= animIndices.First() && i <= animIndices.Last());
                 }
             }
-
-            // if (frameIndices.Count > 0)
-            // {
-            //     // Make an animation out of any left over (untagged) frames
-            //     MakeAnimationClip("Untagged", true, frameIndices);
-            // }
         }
 
         private void MakeAnimationClip(string animationName, bool isLooping, List<int> frameIndices)
         {
             animationName = m_UniqueNameifierAnimations.MakeUniqueName(animationName);
-            var assetName = Path.GetFileNameWithoutExtension(assetPath);
             var clipName = $"{animationName}";
             var clipId = $"Clip_{animationName}";
 
             var clip = new AnimationClip();
             clip.name = clipName;
-            clip.frameRate = EffectiveFrameRate;
+            clip.frameRate = 60f;
 
 
             // Black magic for creating a sprite animation curve

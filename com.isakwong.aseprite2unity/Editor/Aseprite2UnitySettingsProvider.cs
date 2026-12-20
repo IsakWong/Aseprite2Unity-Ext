@@ -103,19 +103,10 @@ namespace Aseprite2Unity.Editor
             EditorGUILayout.LabelField("全局导入配置", EditorStyles.boldLabel);
             EditorGUILayout.Space(2);
 
-            // 渲染
-            EditorGUILayout.LabelField("渲染", EditorStyles.miniBoldLabel);
-            EditorGUILayout.PropertyField(_serializedConfig.FindProperty("DefaultMaterial"),
-                new GUIContent("默认材质", "SpriteRenderer 使用的默认材质"));
-
-            EditorGUILayout.Space(4);
-
             // 导入默认值
             EditorGUILayout.LabelField("导入默认值", EditorStyles.miniBoldLabel);
             EditorGUILayout.PropertyField(_serializedConfig.FindProperty("DefaultPixelsPerUnit"),
                 new GUIContent("Pixels Per Unit", "默认每单位像素数"));
-            EditorGUILayout.PropertyField(_serializedConfig.FindProperty("DefaultFrameRate"),
-                new GUIContent("帧率", "默认动画帧率"));
 
             EditorGUILayout.Space(4);
 
@@ -128,10 +119,10 @@ namespace Aseprite2Unity.Editor
 
             EditorGUILayout.Space(4);
 
-            // 动画
-            EditorGUILayout.LabelField("动画", EditorStyles.miniBoldLabel);
+            // Unity 原生动画
+            EditorGUILayout.LabelField("Unity 原生动画", EditorStyles.miniBoldLabel);
             EditorGUILayout.PropertyField(_serializedConfig.FindProperty("DefaultCreateAnimations"),
-                new GUIContent("创建动画", "是否默认生成 AnimationClip"));
+                new GUIContent("生成原生 Animator/Clip", "默认关闭；仅需兼容 Unity 原生 AnimatorController 时启用"));
         }
 
         private void DrawProcessorSection()
